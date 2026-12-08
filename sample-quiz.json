@@ -1,0 +1,46 @@
+{
+  "id": "sample-world-quiz",
+  "title": { "zh": "环游世界小测验", "en": "Around the World Quiz", "es": "Quiz por el mundo", "pt": "Quiz à volta do mundo", "sv": "Jorden runt-quiz" },
+  "sourceLang": "zh",
+  "updatedAt": 0,
+  "questions": [
+    {
+      "text": { "zh": "瑞典的首都是哪里？", "en": "What is the capital of Sweden?", "es": "¿Cuál es la capital de Suecia?", "pt": "Qual é a capital da Suécia?", "sv": "Vad är Sveriges huvudstad?" },
+      "options": [
+        { "zh": "奥斯陆", "en": "Oslo", "es": "Oslo", "pt": "Oslo", "sv": "Oslo" },
+        { "zh": "斯德哥尔摩", "en": "Stockholm", "es": "Estocolmo", "pt": "Estocolmo", "sv": "Stockholm" },
+        { "zh": "哥本哈根", "en": "Copenhagen", "es": "Copenhague", "pt": "Copenhaga", "sv": "Köpenhamn" },
+        { "zh": "赫尔辛基", "en": "Helsinki", "es": "Helsinki", "pt": "Helsínquia", "sv": "Helsingfors" }
+      ],
+      "correct": [1], "time": 20, "points": 1
+    },
+    {
+      "text": { "zh": "巴西的官方语言是什么？", "en": "What is the official language of Brazil?", "es": "¿Cuál es el idioma oficial de Brasil?", "pt": "Qual é a língua oficial do Brasil?", "sv": "Vilket är Brasiliens officiella språk?" },
+      "options": [
+        { "zh": "西班牙语", "en": "Spanish", "es": "Español", "pt": "Espanhol", "sv": "Spanska" },
+        { "zh": "葡萄牙语", "en": "Portuguese", "es": "Portugués", "pt": "Português", "sv": "Portugisiska" },
+        { "zh": "英语", "en": "English", "es": "Inglés", "pt": "Inglês", "sv": "Engelska" },
+        { "zh": "法语", "en": "French", "es": "Francés", "pt": "Francês", "sv": "Franska" }
+      ],
+      "correct": [1], "time": 20, "points": 1
+    },
+    {
+      "text": { "zh": "长城位于哪个国家？", "en": "In which country is the Great Wall?", "es": "¿En qué país está la Gran Muralla?", "pt": "Em que país fica a Grande Muralha?", "sv": "I vilket land ligger Kinesiska muren?" },
+      "options": [
+        { "zh": "中国", "en": "China", "es": "China", "pt": "China", "sv": "Kina" },
+        { "zh": "日本", "en": "Japan", "es": "Japón", "pt": "Japão", "sv": "Japan" }
+      ],
+      "correct": [0], "time": 15, "points": 1
+    },
+    {
+      "text": { "zh": "地球上最大的海洋是？", "en": "What is the largest ocean on Earth?", "es": "¿Cuál es el océano más grande de la Tierra?", "pt": "Qual é o maior oceano da Terra?", "sv": "Vilket är jordens största hav?" },
+      "options": [
+        { "zh": "大西洋", "en": "Atlantic Ocean", "es": "Océano Atlántico", "pt": "Oceano Atlântico", "sv": "Atlanten" },
+        { "zh": "印度洋", "en": "Indian Ocean", "es": "Océano Índico", "pt": "Oceano Índico", "sv": "Indiska oceanen" },
+        { "zh": "太平洋", "en": "Pacific Ocean", "es": "Océano Pacífico", "pt": "Oceano Pacífico", "sv": "Stilla havet" },
+        { "zh": "北冰洋", "en": "Arctic Ocean", "es": "Océano Ártico", "pt": "Oceano Ártico", "sv": "Norra ishavet" }
+      ],
+      "correct": [2], "time": 20, "points": 2
+    }
+  ]
+}

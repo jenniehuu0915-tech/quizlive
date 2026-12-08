@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QuizLive</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❓</text></svg>">
+</head>
+<body class="purple">
+<div class="ui-lang"><select id="uiLang" aria-label="Language"></select></div>
+<div class="center-wrap">
+  <div class="logo"><span id="appName">QuizLive</span><small id="tagline"></small></div>
+  <form class="join-card" id="joinForm">
+    <input id="pin" inputmode="numeric" autocomplete="off" maxlength="6" pattern="\d{6}" required>
+    <button class="btn primary" id="enterBtn" type="submit"></button>
+    <div class="err" id="err"></div>
+  </form>
+  <a class="link-light" href="host.html" id="hostLink"></a>
+</div>
+<script src="i18n.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+  function render() {
+    document.documentElement.lang = UI_LANG;
+    $('tagline').textContent = t('tagline');
+    $('pin').placeholder = t('gamePin');
+    $('enterBtn').textContent = t('enter');
+    $('hostLink').textContent = t('hostAQuiz') + ' →';
+  }
+  const sel = $('uiLang');
+  for (const l of LANGS) sel.append(el('option', { value: l, text: LANG_FLAGS[l] + ' ' + LANG_NAMES[l] }));
+  sel.value = UI_LANG;
+  sel.onchange = () => { setUiLang(sel.value); render(); };
+  render();
+  $('joinForm').onsubmit = async e => {
+    e.preventDefault();
+    const pin = $('pin').value.trim();
+    const r = await fetch('/api/games/' + encodeURIComponent(pin)).catch(() => null);
+    if (!r || !r.ok) { $('err').textContent = t('errNotFound'); return; }
+    location.href = 'play.html?pin=' + pin;
+  };
+</script>
+</body>
+</html>

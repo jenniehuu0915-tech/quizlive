@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#46178f">
+<title>QuizLive</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❓</text></svg>">
+</head>
+<body class="purple">
+<div class="ui-lang"><select id="uiLang" aria-label="Language"></select></div>
+<div id="app"></div>
+<script src="i18n.js"></script>
+<script>
+const pin = new URLSearchParams(location.search).get('pin') || '';
+const app = document.getElementById('app');
+const KEY = 'ql_player_' + pin;
+let me = null;           // {playerId, name}
+let state = null;        // last player state from server
+let offset = 0;          // serverNow - clientNow
+let es = null, viewKey = '', tick = null, connLost = false, sending = false;
+
+if (!/^\d{6}$/.test(pin)) location.replace('index.html');
+
+try { me = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch {}
+
+const langSel = document.getElementById('uiLang');
+for (const l of LANGS) langSel.append(el('option', { value: l, text: LANG_FLAGS[l] + ' ' + LANG_NAMES[l] }));
+langSel.value = UI_LANG;
+langSel.onchange = () => {
+  setUiLang(langSel.value);
+  if (me) fetch(`/api/games/${pin}/lang`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ playerId: me.playerId, lang: UI_LANG }) });
+  viewKey = ''; render();
+};
+
+async function post(path, body) {
+  const r = await fetch(`/api/games/${pin}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let data = {}; try { data = await r.json(); } catch {}
+  return { ok: r.ok, status: r.status, data };
+}
+
+// ---------- join ----------
+function showJoin(errKey) {
+  document.documentElement.lang = UI_LANG;
+  clearInterval(tick);
+  const err = el('div', { class: 'err', text: errKey ? t(errKey) : '' });
+  const name = el('input', { placeholder: t('nickname'), maxlength: 20, autocomplete: 'off', required: true });
+  const pills = el('div', { class: 'lang-pills' });
+  for (const l of LANGS) {
+    pills.append(el('button', { type: 'button', class: 'lang-pill' + (l === UI_LANG ? ' on' : ''), text: LANG_FLAGS[l] + ' ' + LANG_NAMES[l],
+      onclick: () => { langSel.value = l; setUiLang(l); showJoin(); } }));
+  }
+  const form = el('form', { class: 'join-card' },
+    el('div', { class: 'lbl', text: t('gamePin') + ': ' + pin, style: { textAlign: 'center' } }),
+    name,
+    el('div', { class: 'lbl', text: t('language') }), pills,
+    el('button', { class: 'btn primary', type: 'submit', text: t('join') }), err);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!name.value.trim()) { err.textContent = t('errName'); return; }
+    const r = await post('/join', { name: name.value, lang: UI_LANG }).catch(() => null);
+    if (!r) { err.textContent = t('errConn'); return; }
+    if (!r.ok) {
+      err.textContent = t({ name_taken: 'errNameTaken', name_required: 'errName', game_over: 'errGameOver' }[r.data.error] || (r.status === 404 ? 'errNotFound' : 'errConn'));
+      return;
+    }
+    me = { playerId: r.data.playerId, name: r.data.name };
+    localStorage.setItem(KEY, JSON.stringify(me));
+    connect();
+  };
+  app.replaceChildren(el('div', { class: 'center-wrap' }, el('div', { class: 'logo', text: 'QuizLive' }), form,
+    el('a', { class: 'link-light', href: 'index.html', text: t('back') })));
+  name.focus();
+}
+
+async function start() {
+  const r = await fetch(`/api/games/${pin}`).catch(() => null);
+  if (!r || !r.ok) { app.replaceChildren(msgScreen('😕', t('errNotFound'), '', el('a', { class: 'btn', href: 'index.html', text: t('back') }))); return; }
+  if (me) {
+    const j = await post('/join', { playerId: me.playerId, lang: UI_LANG }).catch(() => null);
+    if (j && j.ok && j.data.playerId === me.playerId) return connect();
+    localStorage.removeItem(KEY); me = null;
+  }
+  showJoin();
+}
+
+// ---------- live ----------
+function connect() {
+  if (es) es.close();
+  es = new EventSource(`/api/games/${pin}/events?player=${encodeURIComponent(me.playerId)}`);
+  es.onmessage = ev => {
+    const d = JSON.parse(ev.data);
+    if (d.kicked) { es.close(); localStorage.removeItem(KEY); me = null; app.replaceChildren(msgScreen('👋', t('kicked'), '', el('a', { class: 'btn', href: 'index.html', text: t('back') }))); return; }
+    if (d.error) { es.close(); localStorage.removeItem(KEY); me = null; showJoin(); return; }
+    offset = d.serverNow - Date.now();
+    state = d;
+    if (connLost) { connLost = false; viewKey = ''; }
+    render();
+  };
+  es.onerror = () => {
+    connLost = true; viewKey = ''; render();
+    // if the game is gone the server returns 404 and EventSource stops retrying
+    if (es.readyState === EventSource.CLOSED) setTimeout(start, 3000);
+  };
+}
+
+const now = () => Date.now() + offset;
+
+function msgScreen(icon, title, sub, ...extra) {
+  return el('div', { class: 'p-msg' },
+    icon ? el('div', { style: { fontSize: '64px' }, text: icon }) : null,
+    el('h1', { text: title }), sub ? el('p', { text: sub }) : null, ...extra);
+}
+
+function shell(main, opts = {}) {
+  const s = state;
+  const top = el('div', { class: 'p-top' },
+    el('span', { text: 'PIN ' + pin + (s && s.question && s.phase !== 'lobby' ? `  ·  ${s.qIndex + 1} ${t('of')} ${s.qCount}` : '') }));
+  const bottom = el('div', { class: 'p-bottom' },
+    el('span', { text: me ? me.name : '' }),
+    el('span', { class: 'score', text: (s ? s.me.score : 0).toLocaleString() }));
+  const wrap = el('div', { class: 'p-shell ' + (opts.cls || '') },
+    connLost ? el('div', { class: 'conn-banner', text: t('errConn') }) : null,
+    top, el('div', { class: 'p-main' }, main), bottom);
+  return wrap;
+}
+
+function render() {
+  if (!state || !me) return;
+  document.documentElement.lang = UI_LANG;
+  const s = state, L = UI_LANG;
+  const pre = s.phase === 'question' && now() < s.qStartedAt;
+  const key = [s.phase, s.qIndex, pre, !!s.answer, L, connLost, s.me.score].join('|');
+  if (key === viewKey) return;
+  viewKey = key;
+  clearInterval(tick);
+
+  if (s.phase === 'lobby') {
+    app.replaceChildren(shell(msgScreen('✅', t('youreIn'), t('seeName'), el('p', { text: t('waitingStart') }), el('div', { class: 'spinner' }))));
+    return;
+  }
+
+  if (s.phase === 'question') {
+    const q = s.question;
+    if (pre) {
+      const cnt = el('div', { class: 'get-ready' },
+        el('div', { class: 'q-of', text: t('question', { n: s.qIndex + 1 }) + ` ${t('of')} ${s.qCount}` }),
+        el('div', { class: 'p-q', text: pick(q.text, L) }),
+        q.points === 2 ? el('div', { class: 'gain-pill', text: t('doublePoints') }) : q.points === 0 ? el('div', { class: 'reveal-ans', text: t('noPoints') }) : null,
+        el('div', { class: 'count', id: 'cd' }));
+      app.replaceChildren(shell(cnt));
+      const upd = () => {
+        const left = Math.ceil((s.qStartedAt - now()) / 1000);
+        if (left <= 0) { viewKey = ''; render(); return; }
+        const c = document.getElementById('cd'); if (c) c.textContent = left;
+      };
+      upd(); tick = setInterval(upd, 100);
+      return;
+    }
+    if (s.answer) {
+      app.replaceChildren(shell(msgScreen('', t('answerSent'), t('waitOthers'), el('div', { class: 'spinner' }))));
+      return;
+    }
+    const bar = el('div'); const secs = el('span');
+    const grid = el('div', { class: 'p-answers' + (q.options.length <= 2 ? ' n2' : '') });
+    q.options.forEach((o, i) => {
+      grid.append(el('button', { class: `p-ans c${i}bg`, onclick: () => answer(i, grid) },
+        el('span', { class: 'shape', text: SHAPES[i] }), el('span', { text: pick(o, L) })));
+    });
+    app.replaceChildren(shell([
+      el('div', { class: 'p-q' }, pick(q.text, L), q.multi ? el('span', { class: 'hint', text: t('multiHint') }) : null),
+      el('div', { class: 'p-timer' }, secs, el('div', { class: 'progress' }, bar)),
+      grid]));
+    const upd = () => {
+      const left = Math.max(0, q.time * 1000 - (now() - s.qStartedAt));
+      secs.textContent = Math.ceil(left / 1000);
+      bar.style.width = (left / (q.time * 10)) + '%';
+    };
+    upd(); tick = setInterval(upd, 200);
+    return;
+  }
+
+  if (s.phase === 'reveal' || s.phase === 'leaderboard') {
+    const a = s.answer, q = s.question;
+    const answered = a && a.choice >= 0;
+    const ok = answered && a.correct;
+    const correctTxt = (q.correct || []).map(i => SHAPES[i] + ' ' + pick(q.options[i], L)).join(' / ');
+    const body = el('div', { class: 'p-msg' },
+      el('div', { class: 'result-icon', text: ok ? '✓' : '✗' }),
+      el('h1', { text: ok ? t('correct') : answered ? t('incorrect') : t('timesUp') }),
+      ok && s.me.streak > 1 ? el('p', { text: t('streak', { n: s.me.streak }) }) : null,
+      el('div', { class: 'gain-pill', text: '+ ' + ((a && a.gained) || 0).toLocaleString() }),
+      !ok ? el('div', { class: 'reveal-ans' }, el('div', { class: 'lbl', style: { color: 'inherit', opacity: .8 }, text: t('correctAnswer') }), correctTxt) : null,
+      s.me.rank ? el('p', { text: t('youAreRank', { n: s.me.rank }) + ` (${s.me.total})` }) : null);
+    app.replaceChildren(shell(body, { cls: ok ? 'result-ok' : 'result-bad' }));
+    return;
+  }
+
+  if (s.phase === 'final') {
+    const medal = { 1: '🥇', 2: '🥈', 3: '🥉' }[s.me.rank] || '🎉';
+    app.replaceChildren(shell(msgScreen(medal, t('gameOver'), t('finalRank', { n: s.me.rank }) + ` / ${s.me.total}`,
+      el('div', { class: 'gain-pill', text: t('totalScore') + ': ' + s.me.score.toLocaleString() }),
+      (s.podium || []).length ? el('div', { class: 'reveal-ans' }, ...s.podium.map(p => el('div', { text: `${p.rank}. ${p.name} — ${p.score.toLocaleString()}` }))) : null,
+      el('a', { class: 'btn', href: 'index.html', text: t('playAgain'), onclick: () => localStorage.removeItem(KEY) }))));
+    if (es) es.close();
+    return;
+  }
+}
+
+async function answer(i, grid) {
+  if (sending) return;
+  sending = true;
+  [...grid.children].forEach((b, j) => { b.disabled = true; b.classList.add(j === i ? 'picked' : 'dim'); });
+  if (navigator.vibrate) navigator.vibrate(30);
+  await post('/answer', { playerId: me.playerId, choice: i }).catch(() => null);
+  sending = false;
+}
+
+start();
+</script>
+</body>
+</html>

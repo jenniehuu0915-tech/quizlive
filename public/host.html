@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuizLive · Host</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❓</text></svg>">
+</head>
+<body>
+<div class="ui-lang"><select id="uiLang" aria-label="Language"></select></div>
+<div id="app"></div>
+<script src="i18n.js"></script>
+<script>
+const app = document.getElementById('app');
+let INFO = { lan: [], port: location.port || 80, publicUrl: '' };
+let route = null;
+
+// ---------- utils ----------
+async function api(path, opts = {}) {
+  const r = await fetch('/api' + path, {
+    method: opts.method || 'GET',
+    headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  let data = null; try { data = await r.json(); } catch {}
+  if (!r.ok) throw new Error((data && data.error) || r.status);
+  return data;
+}
+let toastT;
+function toast(msg, ms = 2500) {
+  document.querySelectorAll('.toast').forEach(n => n.remove());
+  const n = el('div', { class: 'toast', text: msg }); document.body.append(n);
+  clearTimeout(toastT); toastT = setTimeout(() => n.remove(), ms);
+}
+const blankML = () => Object.fromEntries(LANGS.map(l => [l, '']));
+const blankQ = () => ({ text: blankML(), options: [blankML(), blankML(), blankML(), blankML()], correct: [], time: 20, points: 1 });
+
+const langSel = document.getElementById('uiLang');
+for (const l of LANGS) langSel.append(el('option', { value: l, text: LANG_FLAGS[l] + ' ' + LANG_NAMES[l] }));
+langSel.value = UI_LANG;
+langSel.onchange = () => { setUiLang(langSel.value); hostViewKey = ''; go(); };
+
+// ---------- router (hash) ----------
+// #/              library
+// #/edit/<id|new> editor
+// #/live/<pin>/<token>
+window.addEventListener('hashchange', () => { if (!confirmLeave()) return; go(); });
+function go() {
+  document.documentElement.lang = UI_LANG;
+  const parts = location.hash.replace(/^#\/?/, '').split('/');
+  if (route && route.cleanup) route.cleanup();
+  route = null;
+  document.body.className = '';
+  if (parts[0] === 'edit') return showEditor(parts[1]);
+  if (parts[0] === 'live') return showLive(parts[1], parts[2]);
+  showLibrary();
+}
+
+// ---------- library ----------
+async function showLibrary() {
+  app.replaceChildren(el('div', { class: 'topbar' },
+    el('a', { class: 'brand', href: 'index.html', text: 'QuizLive', style: { textDecoration: 'none' } }),
+    el('button', { class: 'btn accent', text: t('newQuiz'), onclick: () => location.hash = '#/edit/new' })),
+    el('div', { class: 'page' }, el('h2', { text: t('myQuizzes') }), el('div', { id: 'grid', class: 'quiz-grid' })));
+  let list = [];
+  try { list = await api('/quizzes'); } catch (e) { toast(e.message); }
+  const grid = document.getElementById('grid'); if (!grid) return;
+  if (!list.length) { grid.replaceWith(el('div', { class: 'empty', text: t('emptyQuizzes') })); return; }
+  for (const q of list) {
+    grid.append(el('div', { class: 'quiz-card' },
+      el('h3', { text: pick(q.title, UI_LANG, q.sourceLang) || t('untitled') }),
+      el('div', { class: 'meta', text: t('questionsN', { n: q.count }) + ' · ' + LANG_FLAGS[q.sourceLang] + ' ' + LANG_NAMES[q.sourceLang] }),
+      el('div', { class: 'row' },
+        el('button', { class: 'btn green small', text: '▶ ' + t('host'), disabled: !q.count, onclick: () => hostQuiz(q.id) }),
+        el('button', { class: 'btn small', text: t('edit'), onclick: () => location.hash = '#/edit/' + q.id }),
+        el('button', { class: 'btn small danger', text: t('del'), onclick: async () => {
+          if (!confirm(t('confirmDel'))) return;
+          await api('/quizzes/' + q.id, { method: 'DELETE' }); showLibrary();
+        } }))));
+  }
+}
+
+async function hostQuiz(id) {
+  try {
+    const g = await api('/games', { method: 'POST', body: { quizId: id } });
+    location.hash = `#/live/${g.pin}/${g.hostToken}`;
+  } catch (e) { toast(e.message); }
+}
+
+// ---------- editor ----------
+let ed = null; // { quiz, tab, dirty }
+function confirmLeave() {
+  if (ed && ed.dirty && !location.hash.startsWith('#/edit/' + (ed.quiz.id || ''))) {
+    if (!confirm(t('unsaved'))) { history.replaceState(null, '', '#/edit/' + (ed.quiz.id || 'new')); return false; }
+  }
+  return true;
+}
+window.addEventListener('beforeunload', e => { if (ed && ed.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+async function showEditor(id) {
+  let quiz;
+  if (id && id !== 'new') {
+    try { quiz = await api('/quizzes/' + id); } catch { location.hash = '#/'; return; }
+  } else {
+    quiz = { title: blankML(), sourceLang: UI_LANG, questions: [blankQ()] };
+  }
+  ed = { quiz, tab: quiz.sourceLang, dirty: false };
+  route = { cleanup: () => { ed = null; } };
+  renderEditor();
+}
+
+function markDirty() { if (ed) { ed.dirty = true; const s = document.getElementById('saveBtn'); if (s) s.textContent = t('save'); } }
+
+function missingCount(lang) {
+  const q = ed.quiz; let n = 0;
+  const chk = o => { if (o[q.sourceLang] && !o[lang]) n++; };
+  chk(q.title);
+  for (const qu of q.questions) { chk(qu.text); qu.options.forEach(chk); }
+  return n;
+}
+
+function mlField(obj, { textarea, placeholder } = {}) {
+  const q = ed.quiz;
+  const langs = ed.tab === 'all' ? [q.sourceLang, ...LANGS.filter(l => l !== q.sourceLang)] : [ed.tab];
+  const wrap = el('div', { class: 'multi-field' });
+  for (const l of langs) {
+    const input = el(textarea ? 'textarea' : 'input', { rows: textarea ? 2 : null, maxlength: 500, placeholder: (placeholder || '') + (l !== q.sourceLang && obj[q.sourceLang] ? ' — ' + obj[q.sourceLang] : ''), dir: 'auto', lang: l });
+    input.value = obj[l] || '';
+    input.oninput = () => { obj[l] = input.value; markDirty(); };
+    wrap.append(el('div', { class: 'row' + (l === q.sourceLang ? ' src' : '') }, el('span', { class: 'code', text: LANG_FLAGS[l] + ' ' + LANG_NAMES[l] }), input));
+  }
+  return wrap;
+}
+
+function renderEditor() {
+  const q = ed.quiz;
+  const y = window.scrollY;
+  const srcSel = el('select', { onchange: e => { q.sourceLang = e.target.value; ed.tab = q.sourceLang; markDirty(); renderEditor(); } },
+    LANGS.map(l => el('option', { value: l, selected: l === q.sourceLang, text: LANG_FLAGS[l] + ' ' + LANG_NAMES[l] })));
+  const tabs = el('div', { class: 'ltabs' },
+    LANGS.map(l => {
+      const miss = l !== q.sourceLang ? missingCount(l) : 0;
+      return el('button', { class: 'ltab' + (ed.tab === l ? ' on' : '') + (l === q.sourceLang ? ' src' : '') + (miss ? ' missing' : ''), title: miss ? miss + ' ∅' : '',
+        text: LANG_FLAGS[l] + ' ' + LANG_NAMES[l], onclick: () => { ed.tab = l; renderEditor(); } });
+    }),
+    el('button', { class: 'ltab' + (ed.tab === 'all' ? ' on' : ''), text: '☰ ' + LANGS.length, onclick: () => { ed.tab = 'all'; renderEditor(); } }));
+
+  const head = el('div', { class: 'ed-head' },
+    el('div', { class: 'lbl', text: t('quizTitle') }), mlField(q.title, { placeholder: t('quizTitle') }),
+    el('div', { class: 'qsettings' },
+      el('label', {}, t('writeIn'), srcSel),
+      el('button', { class: 'btn accent small', id: 'trAll', text: t('translateAll'), onclick: () => translate(null) })),
+    tabs);
+
+  const list = el('div');
+  q.questions.forEach((qu, qi) => list.append(questionCard(qu, qi)));
+
+  app.replaceChildren(
+    el('div', { class: 'topbar' },
+      el('button', { class: 'btn ghost small', text: t('back'), onclick: () => { location.hash = '#/'; } }),
+      el('span', { class: 'brand', text: pick(q.title, UI_LANG, q.sourceLang) || t('untitled') }),
+      el('button', { class: 'btn small', id: 'saveBtn', text: ed.dirty ? t('save') : (q.id ? t('saved') : t('save')), onclick: () => saveQuiz(false) }),
+      el('button', { class: 'btn green small', text: '▶ ' + t('host'), onclick: () => saveQuiz(true) })),
+    el('div', { class: 'page' }, head, list,
+      el('button', { class: 'add-q', text: t('addQuestion'), onclick: () => { q.questions.push(blankQ()); markDirty(); renderEditor(); window.scrollTo(0, document.body.scrollHeight); } })));
+  window.scrollTo(0, y);
+}
+
+function questionCard(qu, qi) {
+  const q = ed.quiz;
+  const move = d => { const j = qi + d; if (j < 0 || j >= q.questions.length) return; [q.questions[qi], q.questions[j]] = [q.questions[j], q.questions[qi]]; markDirty(); renderEditor(); };
+  const opts = el('div', { class: 'opts' });
+  qu.options.forEach((o, oi) => {
+    const isC = qu.correct.includes(oi);
+    opts.append(el('div', { class: 'opt c' + oi },
+      el('div', { class: 'opt-top' },
+        el('span', { text: SHAPES[oi] + ' ' + t('option', { n: oi + 1 }) }),
+        el('span', { class: 'spacer' }),
+        el('button', { class: 'correct-toggle' + (isC ? ' on' : ''), title: t('markCorrect'), text: isC ? '✓ ' + t('correctAnswer') : '○ ' + t('correctAnswer'),
+          onclick: () => { qu.correct = isC ? qu.correct.filter(x => x !== oi) : [...qu.correct, oi].sort(); markDirty(); renderEditor(); } }),
+        qu.options.length > 2 ? el('button', { class: 'x', title: t('removeOption'), text: '✕', onclick: () => {
+          qu.options.splice(oi, 1);
+          qu.correct = qu.correct.filter(x => x !== oi).map(x => x > oi ? x - 1 : x);
+          markDirty(); renderEditor();
+        } }) : null),
+      mlField(o, { placeholder: t('option', { n: oi + 1 }) })));
+  });
+  const timeSel = el('select', { onchange: e => { qu.time = +e.target.value; markDirty(); } },
+    [5, 10, 15, 20, 30, 45, 60, 90, 120, 240].map(s => el('option', { value: s, selected: s === qu.time, text: s + ' ' + t('sec') })));
+  const ptsSel = el('select', { onchange: e => { qu.points = +e.target.value; markDirty(); } },
+    [[1, 'standard'], [2, 'double'], [0, 'none']].map(([v, k]) => el('option', { value: v, selected: v === qu.points, text: t(k) })));
+  return el('div', { class: 'qcard' },
+    el('div', { class: 'qcard-head' },
+      el('span', { class: 'qnum', text: qi + 1 }),
+      el('button', { class: 'btn small accent', text: t('translate'), onclick: e => translate(qi, e.target) }),
+      el('span', { class: 'spacer' }),
+      el('button', { class: 'icon-btn', title: t('moveUp'), text: '↑', disabled: qi === 0, onclick: () => move(-1) }),
+      el('button', { class: 'icon-btn', title: t('moveDown'), text: '↓', disabled: qi === q.questions.length - 1, onclick: () => move(1) }),
+      el('button', { class: 'icon-btn', title: t('duplicate'), text: '⧉', onclick: () => { q.questions.splice(qi + 1, 0, JSON.parse(JSON.stringify(qu))); markDirty(); renderEditor(); } }),
+      el('button', { class: 'icon-btn', title: t('del'), text: '🗑', disabled: q.questions.length === 1, onclick: () => { if (confirm(t('del') + '?')) { q.questions.splice(qi, 1); markDirty(); renderEditor(); } } })),
+    el('div', { class: 'lbl', text: t('questionText') }),
+    mlField(qu.text, { textarea: true, placeholder: t('questionText') }),
+    opts,
+    el('div', { class: 'qsettings' },
+      qu.options.length < 4 ? el('button', { class: 'btn small', text: t('addOption'), onclick: () => { qu.options.push(blankML()); markDirty(); renderEditor(); } }) : null,
+      el('label', {}, '⏱ ' + t('timeLimit'), timeSel),
+      el('label', {}, '★ ' + t('pointsLbl'), ptsSel)));
+}
+
+// Translate the whole quiz (qi === null) or one question.
+async function translate(qi, btn) {
+  const q = ed.quiz, src = q.sourceLang;
+  const fields = [];
+  if (qi === null) { fields.push(q.title); q.questions.forEach(qu => { fields.push(qu.text, ...qu.options); }); }
+  else { const qu = q.questions[qi]; fields.push(qu.text, ...qu.options); }
+  const withSrc = fields.filter(f => f[src] && f[src].trim());
+  if (!withSrc.length) return;
+  const targets = LANGS.filter(l => l !== src);
+  const hasExisting = withSrc.some(f => targets.some(l => f[l]));
+  const overwrite = hasExisting ? confirm(t('translateOver')) : true;
+  btn = btn || document.getElementById('trAll');
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = t('translating'); }
+  const errors = new Set();
+  try {
+    for (let i = 0; i < withSrc.length; i += 40) {
+      const chunk = withSrc.slice(i, i + 40);
+      const r = await api('/translate', { method: 'POST', body: { from: src, to: targets, texts: chunk.map(f => f[src]) } });
+      (r.errors || []).forEach(e => errors.add(e));
+      for (const l of targets) chunk.forEach((f, j) => {
+        const v = r.translations[l] && r.translations[l][j];
+        if (v && (overwrite || !f[l])) f[l] = v;
+      });
+    }
+    markDirty();
+  } catch (e) { errors.add(e.message); }
+  if (btn) { btn.disabled = false; btn.textContent = label; }
+  renderEditor();
+  if (errors.size) toast(t('translateFail') + [...errors].join('; '), 6000);
+}
+
+async function saveQuiz(thenHost) {
+  const q = ed.quiz, src = q.sourceLang;
+  for (let i = 0; i < q.questions.length; i++) {
+    const qu = q.questions[i];
+    if (!qu.text[src].trim() || qu.options.some(o => !o[src].trim())) { toast(t('needText', { n: i + 1 })); return; }
+    if (!qu.correct.length) { toast(t('needCorrect', { n: i + 1 })); return; }
+  }
+  if (!q.title[src].trim()) q.title[src] = t('untitled', null, src);
+  if (thenHost) {
+    const miss = LANGS.filter(l => l !== src).reduce((n, l) => n + missingCount(l), 0);
+    if (miss && !confirm(t('missingTr', { n: miss }))) return;
+  }
+  try {
+    const saved = await api('/quizzes', { method: 'POST', body: q });
+    q.id = saved.id; ed.dirty = false;
+    history.replaceState(null, '', '#/edit/' + saved.id);
+    const s = document.getElementById('saveBtn'); if (s) s.textContent = t('saved');
+    if (thenHost) { ed = null; hostQuiz(saved.id); }
+  } catch (e) { toast(e.message); }
+}
+
+// ---------- live host ----------
+let hostViewKey = '';
+function displayLangs() {
+  try { const v = JSON.parse(localStorage.getItem('ql_disp_langs')); if (Array.isArray(v) && v.length) return v.filter(l => LANGS.includes(l)); } catch {}
+  return [...LANGS];
+}
+
+async function showLive(pin, token) {
+  document.body.className = 'purple';
+  try { INFO = await api('/info'); } catch {}
+  let st = null, offset = 0, es, tick, connLost = false;
+  let dl = displayLangs();
+  // put the UI language first by default
+  if (dl.includes(UI_LANG)) dl = [UI_LANG, ...dl.filter(l => l !== UI_LANG)];
+  hostViewKey = '';
+
+  // join URL for phones
+  const isLocal = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
+  let base = INFO.publicUrl || location.origin, warn = '';
+  if (!INFO.publicUrl && isLocal) {
+    if (INFO.lan.length) { base = `http://${INFO.lan[0]}:${INFO.port}`; warn = t('localWarn', { ip: INFO.lan[0] }); }
+    else warn = t('noLan');
+  }
+  const joinUrl = `${base}/play.html?pin=${pin}`;
+
+  const now = () => Date.now() + offset;
+  const send = (action, extra) => api(`/games/${pin}/host`, { method: 'POST', body: { token, action, ...extra } }).catch(e => toast(e.message));
+
+  es = new EventSource(`/api/games/${pin}/events?token=${encodeURIComponent(token)}`);
+  es.onmessage = ev => {
+    const d = JSON.parse(ev.data);
+    if (d.error) { es.close(); toast(t('errNotFound')); location.hash = '#/'; return; }
+    offset = d.serverNow - Date.now(); st = d;
+    if (connLost) { connLost = false; hostViewKey = ''; }
+    render();
+  };
+  es.onerror = () => {
+    connLost = true; hostViewKey = ''; render();
+    if (es.readyState === EventSource.CLOSED) { toast(t('errNotFound')); setTimeout(() => location.hash = '#/', 1500); }
+  };
+  const onKey = e => {
+    if (!st || e.target.closest('input,textarea,select')) return;
+    if (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowRight') {
+      const b = document.querySelector('[data-primary]'); if (b) { e.preventDefault(); b.click(); }
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  route = { cleanup: () => { es.close(); clearInterval(tick); document.removeEventListener('keydown', onKey); } };
+
+  function langToggle() {
+    return el('div', { class: 'disp-langs' }, el('span', { text: t('displayLangs') + ':' }),
+      LANGS.map(l => el('button', { class: dl.includes(l) ? 'on' : '', text: LANG_FLAGS[l], title: LANG_NAMES[l], onclick: () => {
+        if (dl.includes(l)) { if (dl.length > 1) dl = dl.filter(x => x !== l); }
+        else dl = [...dl, l];
+        try { localStorage.setItem('ql_disp_langs', JSON.stringify(dl)); } catch {}
+        hostViewKey = ''; render();
+      } })));
+  }
+  function bar(...right) {
+    return el('div', { class: 'live-bar' },
+      el('span', { class: 'pin-badge', text: t('gamePin') + ': ' + pin }),
+      el('strong', { text: pick(st.title, dl[0]) }),
+      el('span', { class: 'spacer' }), langToggle(), ...right,
+      el('button', { class: 'btn ghost small', text: st.phase === 'final' ? t('exit') : t('endGame'), onclick: () => {
+        if (st.phase === 'final') { location.hash = '#/'; return; }
+        if (confirm(t('confirmEnd'))) send('end');
+      } }));
+  }
+  function mlBlock(obj, cls) {
+    const main = pick(obj, dl[0]);
+    const alts = dl.slice(1).filter(l => obj[l] && obj[l] !== main);
+    return el('div', { class: cls },
+      el('div', { class: 'main', text: main }),
+      alts.map(l => el('div', { class: 'alt' }, el('span', { class: 'tag', text: l.toUpperCase() }), obj[l])));
+  }
+  function answerTiles(q, correct) {
+    return el('div', { class: 'answers-grid' }, q.options.map((o, i) => {
+      const main = pick(o, dl[0]);
+      const alts = [...new Set(dl.slice(1).map(l => o[l]).filter(v => v && v !== main))];
+      return el('div', { class: `ans c${i}bg` + (correct && !correct.includes(i) ? ' dim' : '') },
+        el('span', { class: 'shape', text: SHAPES[i] }),
+        el('span', { class: 'txt' }, main, alts.length ? el('span', { class: 'alt', text: alts.join(' · ') }) : null),
+        correct && correct.includes(i) ? el('span', { class: 'tick', text: '✓' }) : null);
+    }));
+  }
+
+  function render() {
+    if (!st || !route) return;
+    const s = st;
+    const pre = s.phase === 'question' && now() < s.qStartedAt;
+    const playersSig = s.phase === 'lobby' ? s.players.map(p => p.id + p.connected).join(',') : '';
+    const key = [s.phase, s.qIndex, pre, playersSig, dl.join(), connLost, UI_LANG].join('|');
+    if (key === hostViewKey) { updateDynamic(); return; }
+    hostViewKey = key;
+    clearInterval(tick);
+    let view;
+    const banner = connLost ? el('div', { class: 'conn-banner', text: t('errConn') }) : null;
+
+    if (s.phase === 'lobby') {
+      const img = el('img', { src: '/api/qr?text=' + encodeURIComponent(joinUrl), alt: 'QR' });
+      const copy = el('button', { class: 'btn small', text: t('copyLink'), onclick: async () => { try { await navigator.clipboard.writeText(joinUrl); copy.textContent = t('copied'); } catch {} } });
+      const chips = el('div', { class: 'chips' }, s.players.map(p => el('span', { class: 'chip' + (p.connected ? '' : ' off') },
+        LANG_FLAGS[p.lang] + ' ', p.name,
+        el('button', { title: t('kick'), text: '✕', onclick: () => send('kick', { playerId: p.id }) }))));
+      view = el('div', { class: 'live' }, banner, bar(),
+        el('div', { class: 'lobby' },
+          el('div', { class: 'join-box' },
+            el('div', { text: t('joinAt') }), el('div', { class: 'url', text: base.replace(/^https?:\/\//, '') }),
+            img,
+            el('div', { text: t('andEnterPin') }), el('div', { class: 'big-pin', text: pin }),
+            copy, warn ? el('div', { class: 'warn', text: warn }) : null),
+          el('div', { class: 'lobby-players' },
+            el('h2', {}, t('players'), el('span', { class: 'count-badge', text: s.players.length })),
+            s.players.length ? chips : el('p', { text: t('waitingPlayers'), style: { opacity: .8, fontSize: '20px' } }),
+            el('div', { class: 'lobby-actions' },
+              el('button', { class: 'btn', 'data-primary': true, text: t('start'), disabled: !s.players.length, onclick: () => send('start') })))));
+    } else if (s.phase === 'question' && pre) {
+      view = el('div', { class: 'live' }, banner, bar(),
+        el('div', { class: 'get-ready' },
+          el('div', { class: 'q-of', text: t('question', { n: s.qIndex + 1 }) + ` ${t('of')} ${s.qCount}` }),
+          mlBlock(s.question.text, 'q-banner'),
+          s.question.points === 2 ? el('div', { class: 'gain-pill', text: t('doublePoints') }) : null,
+          el('div', { class: 'count', id: 'cd' })));
+      const upd = () => {
+        const left = Math.ceil((s.qStartedAt - now()) / 1000);
+        if (left <= 0) { hostViewKey = ''; render(); return; }
+        const c = document.getElementById('cd'); if (c) c.textContent = left;
+      };
+      upd(); tick = setInterval(upd, 100);
+    } else if (s.phase === 'question') {
+      const q = s.question;
+      view = el('div', { class: 'live' }, banner, bar(),
+        el('div', { class: 'stage' },
+          mlBlock(q.text, 'q-banner'),
+          el('div', { class: 'stage-mid' },
+            el('div', { class: 'timer-circle', id: 'tm' }),
+            el('div'),
+            el('div', { class: 'ans-count' }, el('span', { class: 'n', id: 'ac' }), t('answers'))),
+          el('div', { class: 'progress' }, el('div', { id: 'pb' })),
+          answerTiles(q, null),
+          el('div', { class: 'host-ctrl' }, el('button', { class: 'btn', 'data-primary': true, text: t('skip'), onclick: () => send('skip') }))));
+      const upd = () => {
+        const left = Math.max(0, q.time * 1000 - (now() - s.qStartedAt));
+        const tm = document.getElementById('tm'); if (tm) tm.textContent = Math.ceil(left / 1000);
+        const pb = document.getElementById('pb'); if (pb) pb.style.width = (left / (q.time * 10)) + '%';
+      };
+      upd(); tick = setInterval(upd, 200);
+    } else if (s.phase === 'reveal') {
+      const q = s.question, max = Math.max(1, ...s.stats.counts);
+      const last = s.qIndex + 1 >= s.qCount;
+      view = el('div', { class: 'live' }, banner, bar(),
+        el('div', { class: 'stage' },
+          mlBlock(q.text, 'q-banner'),
+          el('div', { class: 'bars' }, q.options.map((o, i) => el('div', { class: 'bar' + (q.correct.includes(i) ? '' : ' dim') },
+            el('div', { class: `fill c${i}bg`, style: { height: Math.round(s.stats.counts[i] / max * Math.max(120, window.innerHeight * 0.26) + 6) + 'px' } }),
+            el('div', { class: `lab c${i}bg`, text: `${SHAPES[i]} ${s.stats.counts[i]}${q.correct.includes(i) ? ' ✓' : ''}` })))),
+          answerTiles(q, q.correct),
+          el('div', { class: 'host-ctrl' },
+            el('button', { class: 'btn', 'data-primary': true, text: last ? t('finish') : t('showBoard'), onclick: () => send(last ? 'next' : 'leaderboard') }))));
+    } else if (s.phase === 'leaderboard') {
+      const top = (s.rankings || []).slice(0, 5);
+      view = el('div', { class: 'live' }, banner, bar(),
+        el('div', { class: 'stage' },
+          el('div', { class: 'board' }, el('h1', { text: t('leaderboard', null, dl[0]) }),
+            top.map((p, i) => el('div', { class: 'board-row', style: { animationDelay: i * 0.08 + 's' } },
+              el('span', { class: 'rk', text: p.rank }), el('span', { text: LANG_FLAGS[p.lang] }),
+              el('span', { class: 'nm', text: p.name }),
+              p.lastGain ? el('span', { class: 'gain', text: '+' + p.lastGain.toLocaleString() }) : null,
+              el('span', { text: p.score.toLocaleString() })))),
+          el('div', { class: 'host-ctrl' }, el('button', { class: 'btn', 'data-primary': true, text: t('next'), onclick: () => send('next') }))));
+    } else if (s.phase === 'final') {
+      const r = s.rankings || [];
+      view = el('div', { class: 'live' }, banner, bar(),
+        el('div', { class: 'stage' },
+          el('h1', { text: t('podium', null, dl[0]), style: { textAlign: 'center', margin: '0' } }),
+          el('div', { class: 'podium' }, r.slice(0, 3).map((p, i) => el('div', { class: 'pod p' + (i + 1) },
+            el('div', { class: 'who' }, LANG_FLAGS[p.lang] + ' ' + p.name),
+            el('div', { class: 'sc', text: p.score.toLocaleString() + ' ' + t('points', null, dl[0]) }),
+            el('div', { class: 'block', text: i + 1 })))),
+          r.length > 3 ? el('div', { class: 'board' }, r.slice(3, 10).map(p => el('div', { class: 'board-row', style: { fontSize: '17px', padding: '8px 14px' } },
+            el('span', { class: 'rk', text: p.rank }), el('span', { class: 'nm', text: p.name }), el('span', { text: p.score.toLocaleString() })))) : null));
+    }
+    app.replaceChildren(view);
+    updateDynamic();
+  }
+  function updateDynamic() {
+    const ac = document.getElementById('ac');
+    if (ac && st) ac.textContent = `${st.stats.answered}/${st.stats.total}`;
+  }
+}
+
+go();
+</script>
+</body>
+</html>
